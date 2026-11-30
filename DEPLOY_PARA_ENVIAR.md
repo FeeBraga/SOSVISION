@@ -1,5 +1,7 @@
 # SOS Vision — guia para configurar Render, Netlify e ESP32
 
+> Este é o guia legado de nuvem. Para o uso atual com o Android como servidor local, siga o [README principal](README.md); não é necessário publicar no Render ou Netlify.
+
 Este arquivo descreve como publicar a versão que está no projeto. **Não contém credenciais.** Não envie senhas, tokens ou chaves privadas por mensagem, commit ou arquivo compartilhado.
 
 ## O que vai em cada serviço
@@ -17,14 +19,14 @@ O firmware envia cada JPEG por WebSocket seguro (`wss://<URL-DO-RENDER>/api/came
 
 Execute `powershell -ExecutionPolicy Bypass -File .\dev-local.ps1` na raiz. O script abre o backend e o painel em janelas separadas; acesse `http://localhost:5173/central`. O modo local usa `backend/local_alertas.sqlite3` para os alertas e `MODO_TESTE=true`, portanto não grava no Supabase nem envia notificações externas. As alterações no código local não exigem deploy.
 
-Para enviar quadros da ESP32 ao computador, deixe ambos na mesma rede Wi-Fi e obtenha o IPv4 do computador com `ipconfig`. Edite o `include/secrets.h` local, sem sobrescrever seu SSID/senha:
+Para testar o fluxo completo, inclusive WebSocket, envie quadros da ESP32 para o backend local. Deixe computador e placa na mesma rede Wi-Fi e obtenha o IPv4 do computador com `ipconfig`. Edite o `include/secrets.h` local, sem sobrescrever seu SSID/senha; não use `localhost` na URL da placa:
 
 ```cpp
 #define SOS_API_URL "http://<IPV4-DO-COMPUTADOR>:8001/api/camera/frame"
 #define SOS_CAMERA_TOKEN "local-dev-camera-token"
 ```
 
-O token acima é o padrão do script; se iniciar com `-CameraToken`, use o mesmo valor no firmware. Compile e grave com `pio run -e esp32-s3-local` e `pio run -e esp32-s3-local -t upload`. Esse perfil habilita HTTP exclusivamente para desenvolvimento; o perfil normal `esp32-s3` mantém HTTPS obrigatório. Antes de voltar à produção, restaure a URL HTTPS do Render e o token real.
+O token acima é o padrão do script; se iniciar com `-CameraToken`, use o mesmo valor no firmware. Compile e grave com `pio run -e esp32-s3-local` e `pio run -e esp32-s3-local -t upload`. Esse perfil habilita HTTP/WS sem TLS exclusivamente para desenvolvimento; o firmware deriva `/api/camera/ws` da URL acima e envia os frames ao backend local, sem usar o Render. No serial, confirme `WebSocket persistente conectado` e `Frame enviado pelo WebSocket`. Se vir 403/404, confirme que iniciou o backend com `dev-local.ps1` e que está usando a mesma versão do código. O perfil normal `esp32-s3` mantém HTTPS/WSS obrigatório. Antes de voltar à produção, restaure a URL HTTPS do Render e o token real.
 
 ## 1. Publique primeiro o backend no Render
 

@@ -86,5 +86,6 @@ if ($Service -eq "backend") {
 
 Set-Location $frontendRoot
 $env:VITE_API_URL = "http://localhost:8001"
+$env:VITE_LOCAL_API_MODE = "true"
 & $npmCommand.Source run dev -- --host 0.0.0.0 --port 5173
 exit $LASTEXITCODE
