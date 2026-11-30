@@ -6,12 +6,25 @@ Este arquivo descreve como publicar a versão que está no projeto. **Não cont�
 
 | Serviço | Pasta/arquivo neste projeto | O que hospeda |
 |---|---|---|
-| Render | raiz do projeto: `render.yaml`, `requirements.txt`, `backend/app.py` | API FastAPI, MediaPipe e OpenCV |
+| Render | raiz do projeto: `render.yaml`, `requirements.txt`, `backend/app.py` | API FastAPI, MediaPipe/OpenCV e entrega das notificações |
 | Netlify | pasta `alert-buddy-tech-main`: `netlify.toml` | painel web React |
 | Supabase | `alert-buddy-tech-main/supabase/migrations/` | banco persistente dos alertas |
 | ESP32 | `src/main.cpp`, `include/secrets.example.h` | captura da OV5640 e envio de JPEG |
 
-O firmware manda cada JPEG para `POST https://<URL-DO-RENDER>/api/camera/frame`. A câmera autentica com `CAMERA_TOKEN`. O painel consulta `https://<URL-DO-RENDER>/api/alertas` e o status em `/api/health` e `/api/camera/status`.
+O firmware envia cada JPEG por WebSocket seguro (`wss://<URL-DO-RENDER>/api/camera/ws`) com `Authorization: Bearer <CAMERA_TOKEN>`. Se o WebSocket estiver indisponível, usa o POST compatível em `/api/camera/frame`. A URL configurada no firmware continua terminando em `/api/camera/frame`; ele deriva o caminho do WebSocket automaticamente. O painel consulta `https://<URL-DO-RENDER>/api/alertas` e o status em `/api/health` e `/api/camera/status`.
+
+## Teste local sem publicar
+
+Execute `powershell -ExecutionPolicy Bypass -File .\dev-local.ps1` na raiz. O script abre o backend e o painel em janelas separadas; acesse `http://localhost:5173/central`. O modo local usa `backend/local_alertas.sqlite3` para os alertas e `MODO_TESTE=true`, portanto não grava no Supabase nem envia notificações externas. As alterações no código local não exigem deploy.
+
+Para enviar quadros da ESP32 ao computador, deixe ambos na mesma rede Wi-Fi e obtenha o IPv4 do computador com `ipconfig`. Edite o `include/secrets.h` local, sem sobrescrever seu SSID/senha:
+
+```cpp
+#define SOS_API_URL "http://<IPV4-DO-COMPUTADOR>:8001/api/camera/frame"
+#define SOS_CAMERA_TOKEN "local-dev-camera-token"
+```
+
+O token acima é o padrão do script; se iniciar com `-CameraToken`, use o mesmo valor no firmware. Compile e grave com `pio run -e esp32-s3-local` e `pio run -e esp32-s3-local -t upload`. Esse perfil habilita HTTP exclusivamente para desenvolvimento; o perfil normal `esp32-s3` mantém HTTPS obrigatório. Antes de voltar à produção, restaure a URL HTTPS do Render e o token real.
 
 ## 1. Publique primeiro o backend no Render
 
@@ -24,10 +37,14 @@ O firmware manda cada JPEG para `POST https://<URL-DO-RENDER>/api/camera/frame`.
 | `CAMERA_TOKEN` | segredo aleatório gerado para a câmera |
 | `SUPABASE_URL` | URL do projeto Supabase, formato `https://....supabase.co` |
 | `SUPABASE_SERVICE_ROLE_KEY` | chave privada de serviço do Supabase; somente no Render |
-| `ALLOWED_ORIGINS` | origem exata do site, padrão `https://sosalerta.netlify.app`; para desenvolvimento local, acrescente `http://localhost:8080` separada por vírgula |
+| `ALLOWED_ORIGINS` | origem exata do site, padrão `https://sosalerta.netlify.app`; o launcher local configura suas origens no backend local, sem alterar esta variável de produção |
 | `CALLMEBOT_PHONE` | opcional; telefone em formato internacional |
 | `CALLMEBOT_APIKEY` | opcional; chave do CallMeBot |
-| `MODO_TESTE` | `true` para não enviar WhatsApp durante os testes; depois, `false` |
+| `TELEGRAM_BOT_TOKEN` | opcional; token do bot do Telegram, mantido somente no Render |
+| `TELEGRAM_CHAT_ID` | opcional; ID do usuário/grupo que receberá a notificação |
+| `MODO_TESTE` | `true` para não enviar WhatsApp nem Telegram durante os testes; depois, `false` |
+
+CallMeBot/WhatsApp permanece compatível. Quando as duas variáveis do Telegram estiverem configuradas, cada alerta persistido também envia foto e legenda para o Telegram. Crie o bot com o BotFather, inicie uma conversa com ele ou adicione-o ao grupo e configure o chat ID. Nunca coloque o token do bot no Netlify, firmware ou GitHub.
 
 O Render cria o serviço `sos-vision-api` e atribui uma URL, por exemplo `https://sos-vision-api.onrender.com`. **Use a URL realmente mostrada no painel Render; o exemplo não é seu endereço.** O serviço deve responder em `/api/health`.
 
@@ -81,7 +98,9 @@ https://<URL-REAL-DO-RENDER>/api/camera/frame
 3. Compile e grave na placa com o ambiente `esp32-s3` do PlatformIO. A configuração já seleciona o perfil ESP32-S3 N16R8.
 4. No painel, abra `/central`. O indicador da câmera fica conectado depois de receber quadros recentes.
 
-O firmware valida TLS com o bundle CA confiável do Arduino-ESP32 e sincroniza o relógio via NTP antes do primeiro envio. A meta é um intervalo mínimo de 100 ms entre inícios de envios (máximo teórico de 10 quadros/s); o ESP32 nunca sobrepõe POSTs. Após validar autenticação, tipo, tamanho e marcadores JPEG, a API publica o quadro bruto e confirma o POST sem esperar pelo MediaPipe. Um único worker e um slot latest-only evitam backlog; quadros pendentes são substituídos pelo mais novo e anotações antigas não fazem a imagem retroceder. Para reduzir latência, o MediaPipe usa `model_complexity=0` em meia resolução e quadros obsoletos pulam o desenho/reencode. O painel mostra o candidato do último quadro analisado e marca a leitura em amarelo após 0,5 s sem novo resultado. Alertas automáticos aguardam estabilidade e 1,5 s de confirmação. A taxa real depende da captura, Wi-Fi, TLS, rede e CPU do Render; o plano Free não garante latência rígida. Isto não é vídeo fluido de 30 fps. Falhas entram em backoff exponencial até 60 segundos. O preview HTTP local da câmera foi mantido para testes na rede local; ele não é o endereço público da API.
+O firmware valida TLS com o bundle CA confiável do Arduino-ESP32 e sincroniza o relógio via NTP. Mantém uma conexão WebSocket WSS e envia JPEGs binários sem esperar uma resposta HTTP por quadro; se a conexão cair, reconecta e usa o POST como contingência. O envio é serializado e tenta iniciar quadros com intervalo mínimo de 100 ms (limite teórico de 10 quadros/s), sem acumular quadros antigos. Após validar autenticação, tamanho e JPEG, a API publica o quadro bruto e coloca a análise numa fila latest-only; um único worker do MediaPipe descarta pendências antigas. A inferência usa `model_complexity=0` em meia resolução. A persistência do alerta e as notificações ocorrem fora do worker de frames. O painel continua recebendo MJPEG em `/api/camera/stream` e consulta o status a cada segundo. Alertas mantêm confirmação de 1,5 s e cooldown de 10 s. A taxa real depende da captura, Wi-Fi, banda de upload e CPU do Render; o plano Free não garante latência rígida e o sistema não é vídeo fluido de 30 fps. O preview HTTP local da câmera continua disponível para desenvolvimento.
+
+O WebSocket é apenas o transporte ESP32 → backend. A entrega backend → painel continua sendo MJPEG (`multipart/x-mixed-replace`) exibido pelo navegador em `<img>`, sem exigir mudança de URL ou configuração no Netlify.
 
 ## Endpoints da API Render
 
@@ -89,7 +108,9 @@ O firmware valida TLS com o bundle CA confiável do Arduino-ESP32 e sincroniza o
 |---|---|---|
 | `GET` | `/api/health` | saúde do backend |
 | `POST` | `/api/camera/frame` | valida e enfileira o JPEG para análise em background; exige `Authorization: Bearer <CAMERA_TOKEN>` e `Content-Type: image/jpeg` |
+| `WebSocket` | `/api/camera/ws` | recebe quadros JPEG binários autenticados com `Authorization: Bearer <CAMERA_TOKEN>`; usado pelo firmware, com POST como fallback |
 | `GET` | `/api/camera/status` | conexão, horário do último quadro e candidato de gesto com horário de recepção do quadro analisado |
+| `GET` | `/api/camera/stream` | stream MJPEG público com quadro e anotações do reconhecimento |
 | `GET` | `/api/alertas` | lista alertas persistidos |
 | `POST` | `/api/alertas` | cria alerta |
 | `PATCH` | `/api/alertas/{id}` | atualiza status |

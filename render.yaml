@@ -23,5 +23,9 @@ services:
         value: ""
       - key: CALLMEBOT_APIKEY
         value: ""
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
       - key: MODO_TESTE
         value: "false"

@@ -22,6 +22,7 @@ dist-ssr/
 !.vscode/extensions.json
 
 include/secrets.h
+backend/local_alertas.sqlite3
 .env
 .env.local
 .env.*.local
